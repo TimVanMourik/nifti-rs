@@ -15,7 +15,7 @@ use num_traits::FromPrimitive;
 use num_traits::ToPrimitive;
 #[cfg(feature = "nalgebra_affine")]
 use simba::scalar::SubsetOf;
-use std::convert::TryInto;
+use std::convert::{TryFrom, TryInto};
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::ops::Deref;
@@ -32,7 +32,7 @@ pub const MAGIC_CODE_NIP2: &[u8; 8] = b"n+2\0\r\n\x1A\n";
 
 /// Abstraction over NIFTI version 1 and 2 headers.  This is the high-level type
 /// you will likely use most often.
-/// 
+///
 /// The NIFTI file format has two different versions for headers.  NIFTI-1 was
 /// finalized in 2007 and is still widely used by many scanner manufacturers.
 /// NIFTI-2 was created in 2011 and is widely used in many research-oriented
@@ -41,7 +41,7 @@ pub const MAGIC_CODE_NIP2: &[u8; 8] = b"n+2\0\r\n\x1A\n";
 /// and removal of some unused fields.  Refer to the
 /// [reference documentation](https://nifti.nimh.nih.gov/pub/dist/doc/nifti2.h)
 /// for a comprehensive list of changes.
-/// 
+///
 /// For practical purposes, there is no difference between the header versions.
 /// This `NiftiHeader` type is an `enum` storing either a `Nifti2Header` or
 /// `Nifti1Header`.  Calling `from_file()` or `from_reader()` automatically
@@ -50,14 +50,14 @@ pub const MAGIC_CODE_NIP2: &[u8; 8] = b"n+2\0\r\n\x1A\n";
 /// `set_slice_duration()`, and high-level methods like `data_type()`,
 /// automatically convert values to/from the appropriate underlying type
 /// depending on the header version.
-/// 
+///
 /// If you must work with a specific header version, you can easily convert
 /// between versions with `into_nifti1()` or `into_nifti2()`.
-/// 
+///
 /// # Examples
 ///
 /// ```no_run
-/// use nifti::{NiftiHeader, NiftiType};
+/// use nifti::{NiftiHeader, Nifti2Header, NiftiType};
 /// # use nifti::Result;
 ///
 /// # fn run() -> Result<()> {
@@ -65,18 +65,18 @@ pub const MAGIC_CODE_NIP2: &[u8; 8] = b"n+2\0\r\n\x1A\n";
 /// let hdr1 = NiftiHeader::from_file("0000.hdr")?;
 /// let hdr2 = NiftiHeader::from_file("0001.hdr.gz")?;
 /// let hdr3 = NiftiHeader::from_file("4321.nii.gz")?;
-/// 
+///
 /// // Convert a header into NIFTI-2 (does nothing if already NIFTI-2).
 /// // First extracts/converts the `NiftiHeader` into a `Nifti2Header` and then
 /// // puts it back into a `NiftiHeader`.
-/// let hdr4 = hdr3.into_nifti2().into_nifti();
-/// 
+/// let hdr4:NiftiHeader = Nifti2Header::from(hdr3).into();
+///
 /// // Make a new header from scratch.  Defaults to NIFTI-2.
 /// let mut hdr5 = NiftiHeader::default();
-/// 
+///
 /// // Change the slice duration to two-and-a-half seconds.
 /// hdr5.set_slice_duration(2.5);
-/// assert_eq!(hdr1.get_slice_duration(), 2.5);
+/// assert_eq!(hdr1.slice_duration(), 2.5);
 /// # Ok(())
 /// # }
 /// ```
@@ -89,12 +89,12 @@ pub enum NiftiHeader {
 }
 impl Default for NiftiHeader {
     fn default() -> NiftiHeader {
-        Nifti2Header::default().into_nifti() // default to NIfTI-2 format
+        Nifti2Header::default().into() // default to NIfTI-2 format
     }
 }
 impl NiftiHeader {
     // Getter and setter methods.
-    // 
+    //
     // Signatures are for the larger types of NIFTI-2 fields.
     // When getting a smaller field from a NIFTI-1 header (e.g. intent_code) the
     // value is promoted to the larger type (e.g. i16 -> i32).
@@ -108,14 +108,14 @@ impl NiftiHeader {
     /// Header size, must be 348 for a NIFTI-1 header and 540 for NIFTI-2.
     /// There is no corresponding `set_sizeof_hdr()` because you should never
     /// need to set this field manually.
-    pub fn get_sizeof_hdr(&self) -> u32 {
+    pub fn sizeof_hdr(&self) -> u32 {
         match *self {
             Self::Nifti1Header(ref header) => header.sizeof_hdr,
             Self::Nifti2Header(ref header) => header.sizeof_hdr,
         }
     }
     /// Get MRI slice ordering.
-    pub fn get_dim_info(&self) -> u8 {
+    pub fn dim_info(&self) -> u8 {
         match *self {
             Self::Nifti1Header(ref header) => header.dim_info,
             Self::Nifti2Header(ref header) => header.dim_info,
@@ -126,18 +126,16 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.dim_info = dim_info;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.dim_info = dim_info;
-            },
+            }
         }
     }
     /// Get data array dimensions.
-    pub fn get_dim(&self) -> [u64; 8] {
+    pub fn raw_dim(&self) -> [u64; 8] {
         match *self {
-            Self::Nifti1Header(ref header) => {
-                header.dim.map(|x| x as u64)
-            },
+            Self::Nifti1Header(ref header) => header.dim.map(|x| x as u64),
             Self::Nifti2Header(ref header) => header.dim,
         }
     }
@@ -151,17 +149,17 @@ impl NiftiHeader {
                 for (&src, dst) in dim.iter().zip(&mut header.dim) {
                     *dst = TryInto::<i16>::try_into(src)? as u16;
                 }
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 for (&src, dst) in dim.iter().zip(&mut header.dim) {
                     *dst = TryInto::<i64>::try_into(src)? as u64;
                 }
-            },
+            }
         }
         Ok(())
     }
     /// Get 1st intent parameter.
-    pub fn get_intent_p1(&self) -> f64 {
+    pub fn intent_p1(&self) -> f64 {
         match *self {
             Self::Nifti1Header(ref header) => header.intent_p1 as f64,
             Self::Nifti2Header(ref header) => header.intent_p1,
@@ -173,14 +171,14 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.intent_p1 = intent_p1 as f32;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.intent_p1 = intent_p1;
-            },
+            }
         }
     }
     /// Get 2nd intent parameter.
-    pub fn get_intent_p2(&self) -> f64 {
+    pub fn intent_p2(&self) -> f64 {
         match *self {
             Self::Nifti1Header(ref header) => header.intent_p2 as f64,
             Self::Nifti2Header(ref header) => header.intent_p2,
@@ -192,14 +190,14 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.intent_p2 = intent_p2 as f32;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.intent_p2 = intent_p2;
-            },
+            }
         }
     }
     /// Get 3rd intent parameter.
-    pub fn get_intent_p3(&self) -> f64 {
+    pub fn intent_p3(&self) -> f64 {
         match *self {
             Self::Nifti1Header(ref header) => header.intent_p3 as f64,
             Self::Nifti2Header(ref header) => header.intent_p3,
@@ -211,14 +209,14 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.intent_p3 = intent_p3 as f32;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.intent_p3 = intent_p3;
-            },
+            }
         }
     }
     /// Get NIFTI_INTENT_* code.
-    pub fn get_intent_code(&self) -> i32 {
+    pub fn intent_code(&self) -> i32 {
         match *self {
             Self::Nifti1Header(ref header) => header.intent_code as i32,
             Self::Nifti2Header(ref header) => header.intent_code,
@@ -231,7 +229,7 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.intent_code = intent_code.try_into()?;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.intent_code = intent_code;
             }
@@ -239,7 +237,7 @@ impl NiftiHeader {
         Ok(())
     }
     /// Get the data type.
-    pub fn get_datatype(&self) -> i16 {
+    pub fn datatype(&self) -> i16 {
         match *self {
             Self::Nifti1Header(ref header) => header.datatype,
             Self::Nifti2Header(ref header) => header.datatype,
@@ -250,14 +248,14 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.datatype = datatype;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.datatype = datatype;
-            },
+            }
         }
     }
     /// Get number of bits per voxel.
-    pub fn get_bitpix(&self) -> u16 {
+    pub fn bitpix(&self) -> u16 {
         match *self {
             Self::Nifti1Header(ref header) => header.bitpix,
             Self::Nifti2Header(ref header) => header.bitpix,
@@ -270,15 +268,15 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.bitpix = bitpix;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.bitpix = bitpix;
-            },
+            }
         }
         Ok(())
     }
     /// Get first slice index.
-    pub fn get_slice_start(&self) -> u64 {
+    pub fn slice_start(&self) -> u64 {
         match *self {
             Self::Nifti1Header(ref header) => header.slice_start as u64,
             Self::Nifti2Header(ref header) => header.slice_start,
@@ -291,15 +289,15 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.slice_start = TryInto::<i16>::try_into(slice_start)? as u16;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.slice_start = TryInto::<i64>::try_into(slice_start)? as u64;
-            },
+            }
         }
         Ok(())
     }
     /// Get grid spacings.
-    pub fn get_pixdim(&self) -> [f64; 8] {
+    pub fn pixdim(&self) -> [f64; 8] {
         match *self {
             Self::Nifti1Header(ref header) => header.pixdim.map(|x| x as f64),
             Self::Nifti2Header(ref header) => header.pixdim,
@@ -310,23 +308,21 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.pixdim = pixdim.map(|x| x as f32);
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.pixdim = *pixdim;
-            },
+            }
         }
     }
     /// Get offset into .nii file to reach the volume.  Note that NIFTI-1 stores
     /// this offset as `f32`.  Floating point values will be rounded to the
     /// nearest integer.  Returns [`NiftiError::FieldSize`] if that integer
     /// would be negative.
-    pub fn get_vox_offset(&self) -> Result<u64> {
-        Ok(
-            match *self {
-                Self::Nifti1Header(ref header) => (header.vox_offset.round() as i64).try_into()?,
-                Self::Nifti2Header(ref header) => header.vox_offset,
-            }
-        )
+    pub fn vox_offset(&self) -> Result<u64> {
+        Ok(match *self {
+            Self::Nifti1Header(ref header) => (header.vox_offset.round() as i64).try_into()?,
+            Self::Nifti2Header(ref header) => header.vox_offset,
+        })
     }
     /// Set offset into .nii file to reach the volume.  Note that NIFTI-1 stores
     /// this offset as `f32` and NIFTI-2 stores it as `i64`.  Returns
@@ -336,15 +332,15 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.vox_offset = TryInto::<i32>::try_into(vox_offset)? as f32;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.vox_offset = TryInto::<i64>::try_into(vox_offset)? as u64;
-            },
+            }
         }
         Ok(())
     }
     /// Get data scaling slope.
-    pub fn get_scl_slope(&self) -> f64 {
+    pub fn scl_slope(&self) -> f64 {
         match *self {
             Self::Nifti1Header(ref header) => header.scl_slope as f64,
             Self::Nifti2Header(ref header) => header.scl_slope,
@@ -356,15 +352,15 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.scl_slope = scl_slope as f32;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.scl_slope = scl_slope;
-            },
+            }
         }
     }
     /// Get data scaling offset (intercept).  When the header version is
     /// NIFTI-1, precision is reduced to `f32`.
-    pub fn get_scl_inter(&self) -> f64 {
+    pub fn scl_inter(&self) -> f64 {
         match *self {
             Self::Nifti1Header(ref header) => header.scl_inter as f64,
             Self::Nifti2Header(ref header) => header.scl_inter,
@@ -375,14 +371,14 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.scl_inter = scl_inter as f32;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.scl_inter = scl_inter;
-            },
+            }
         }
     }
     /// Get last slice index.
-    pub fn get_slice_end(&self) -> u64 {
+    pub fn slice_end(&self) -> u64 {
         match *self {
             Self::Nifti1Header(ref header) => header.slice_end as u64,
             Self::Nifti2Header(ref header) => header.slice_end,
@@ -395,15 +391,15 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.slice_end = TryInto::<i16>::try_into(slice_end)? as u16;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.slice_end = TryInto::<i64>::try_into(slice_end)? as u64;
-            },
+            }
         }
         Ok(())
     }
     /// Get slice timing order.
-    pub fn get_slice_code(&self) -> i32 {
+    pub fn slice_code(&self) -> i32 {
         match *self {
             Self::Nifti1Header(ref header) => header.slice_code as i32,
             Self::Nifti2Header(ref header) => header.slice_code,
@@ -415,15 +411,15 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.slice_code = slice_code.try_into()?;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.slice_code = slice_code;
-            },
+            }
         }
         Ok(())
     }
     /// Get units of `pixdim[1..4]`.
-    pub fn get_xyzt_units(&self) -> i32 {
+    pub fn raw_xyzt_units(&self) -> i32 {
         match *self {
             Self::Nifti1Header(ref header) => header.xyzt_units as i32,
             Self::Nifti2Header(ref header) => header.xyzt_units,
@@ -435,15 +431,15 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.xyzt_units = xyzt_units.try_into()?;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.xyzt_units = xyzt_units;
-            },
+            }
         }
         Ok(())
     }
     /// Get max display intensity.
-    pub fn get_cal_max(&self) -> f64 {
+    pub fn cal_max(&self) -> f64 {
         match *self {
             Self::Nifti1Header(ref header) => header.cal_max as f64,
             Self::Nifti2Header(ref header) => header.cal_max,
@@ -455,14 +451,14 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.cal_max = cal_max as f32;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.cal_max = cal_max;
-            },
+            }
         }
     }
     /// Get min display intensity.
-    pub fn get_cal_min(&self) -> f64 {
+    pub fn cal_min(&self) -> f64 {
         match *self {
             Self::Nifti1Header(ref header) => header.cal_min as f64,
             Self::Nifti2Header(ref header) => header.cal_min,
@@ -474,14 +470,14 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.cal_min = cal_min as f32;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.cal_min = cal_min;
-            },
+            }
         }
     }
     /// Get time for 1 slice (in seconds).
-    pub fn get_slice_duration(&self) -> f64 {
+    pub fn slice_duration(&self) -> f64 {
         match *self {
             Self::Nifti1Header(ref header) => header.slice_duration as f64,
             Self::Nifti2Header(ref header) => header.slice_duration,
@@ -493,14 +489,14 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.slice_duration = slice_duration as f32;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.slice_duration = slice_duration;
-            },
+            }
         }
     }
     /// Get time axis shift.
-    pub fn get_toffset(&self) -> f64 {
+    pub fn toffset(&self) -> f64 {
         match *self {
             Self::Nifti1Header(ref header) => header.toffset as f64,
             Self::Nifti2Header(ref header) => header.toffset,
@@ -511,14 +507,14 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.toffset = toffset as f32;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.toffset = toffset;
-            },
+            }
         }
     }
     /// Get description.
-    pub fn get_descrip(&self) -> &[u8; 80] {
+    pub fn descrip(&self) -> &[u8; 80] {
         match *self {
             Self::Nifti1Header(ref header) => &header.descrip,
             Self::Nifti2Header(ref header) => &header.descrip,
@@ -529,14 +525,14 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.descrip = descrip;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.descrip = descrip;
-            },
+            }
         }
     }
     /// Get auxiliary filename.
-    pub fn get_aux_file(&self) -> &[u8; 24] {
+    pub fn aux_file(&self) -> &[u8; 24] {
         match *self {
             Self::Nifti1Header(ref header) => &header.aux_file,
             Self::Nifti2Header(ref header) => &header.aux_file,
@@ -547,14 +543,14 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.aux_file = aux_file;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.aux_file = aux_file;
-            },
+            }
         }
     }
     /// Get NIFTI_XFORM_* code.
-    pub fn get_qform_code(&self) -> i32 {
+    pub fn qform_code(&self) -> i32 {
         match *self {
             Self::Nifti1Header(ref header) => header.qform_code as i32,
             Self::Nifti2Header(ref header) => header.qform_code,
@@ -566,15 +562,15 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.qform_code = qform_code.try_into()?;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.qform_code = qform_code;
-            },
+            }
         }
         Ok(())
     }
     /// Get NIFTI_XFORM_* code.
-    pub fn get_sform_code(&self) -> i32 {
+    pub fn sform_code(&self) -> i32 {
         match *self {
             Self::Nifti1Header(ref header) => header.sform_code as i32,
             Self::Nifti2Header(ref header) => header.sform_code,
@@ -586,15 +582,15 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.sform_code = sform_code.try_into()?;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.sform_code = sform_code;
-            },
+            }
         }
         Ok(())
     }
     /// Get quaternion b param.
-    pub fn get_quatern_b(&self) -> f64 {
+    pub fn quatern_b(&self) -> f64 {
         match *self {
             Self::Nifti1Header(ref header) => header.quatern_b as f64,
             Self::Nifti2Header(ref header) => header.quatern_b,
@@ -606,14 +602,14 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.quatern_b = quatern_b as f32;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.quatern_b = quatern_b;
-            },
+            }
         }
     }
     /// Get quaternion c param.
-    pub fn get_quatern_c(&self) -> f64 {
+    pub fn quatern_c(&self) -> f64 {
         match *self {
             Self::Nifti1Header(ref header) => header.quatern_c as f64,
             Self::Nifti2Header(ref header) => header.quatern_c,
@@ -625,14 +621,14 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.quatern_c = quatern_c as f32;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.quatern_c = quatern_c;
-            },
+            }
         }
     }
     /// Get quaternion d param.
-    pub fn get_quatern_d(&self) -> f64 {
+    pub fn quatern_d(&self) -> f64 {
         match *self {
             Self::Nifti1Header(ref header) => header.quatern_d as f64,
             Self::Nifti2Header(ref header) => header.quatern_d,
@@ -644,14 +640,14 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.quatern_d = quatern_d as f32;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.quatern_d = quatern_d;
-            },
+            }
         }
     }
     /// Get quaternion x param, also known as qoffset_x.
-    pub fn get_quatern_x(&self) -> f64 {
+    pub fn quatern_x(&self) -> f64 {
         match *self {
             Self::Nifti1Header(ref header) => header.quatern_x as f64,
             Self::Nifti2Header(ref header) => header.quatern_x,
@@ -663,14 +659,14 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.quatern_x = quatern_x as f32;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.quatern_x = quatern_x;
-            },
+            }
         }
     }
     /// Get quaternion y param, also known as qoffset_y.
-    pub fn get_quatern_y(&self) -> f64 {
+    pub fn quatern_y(&self) -> f64 {
         match *self {
             Self::Nifti1Header(ref header) => header.quatern_y as f64,
             Self::Nifti2Header(ref header) => header.quatern_y,
@@ -682,14 +678,14 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.quatern_y = quatern_y as f32;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.quatern_y = quatern_y;
-            },
+            }
         }
     }
     /// Get quaternion z param, also known as qoffset_z.
-    pub fn get_quatern_z(&self) -> f64 {
+    pub fn quatern_z(&self) -> f64 {
         match *self {
             Self::Nifti1Header(ref header) => header.quatern_z as f64,
             Self::Nifti2Header(ref header) => header.quatern_z,
@@ -701,14 +697,14 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.quatern_z = quatern_z as f32;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.quatern_z = quatern_z;
-            },
+            }
         }
     }
     /// Get 1st row affine transform.
-    pub fn get_srow_x(&self) -> [f64; 4] {
+    pub fn srow_x(&self) -> [f64; 4] {
         match *self {
             Self::Nifti1Header(ref header) => header.srow_x.map(|x| x as f64),
             Self::Nifti2Header(ref header) => header.srow_x,
@@ -722,14 +718,14 @@ impl NiftiHeader {
                 for (&src, dst) in srow_x.iter().zip(&mut header.srow_x) {
                     *dst = src as f32;
                 }
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.srow_x = *srow_x;
-            },
+            }
         }
     }
     /// Get 2nd row affine transform.
-    pub fn get_srow_y(&self) -> [f64; 4] {
+    pub fn srow_y(&self) -> [f64; 4] {
         match *self {
             Self::Nifti1Header(ref header) => header.srow_y.map(|x| x as f64),
             Self::Nifti2Header(ref header) => header.srow_y,
@@ -743,14 +739,14 @@ impl NiftiHeader {
                 for (&src, dst) in srow_y.iter().zip(&mut header.srow_y) {
                     *dst = src as f32;
                 }
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.srow_y = *srow_y;
-            },
+            }
         }
     }
     /// Get 3rd row affine transform.
-    pub fn get_srow_z(&self) -> [f64; 4] {
+    pub fn srow_z(&self) -> [f64; 4] {
         match *self {
             Self::Nifti1Header(ref header) => header.srow_z.map(|x| x as f64),
             Self::Nifti2Header(ref header) => header.srow_z,
@@ -764,23 +760,23 @@ impl NiftiHeader {
                 for (&src, dst) in srow_z.iter().zip(&mut header.srow_z) {
                     *dst = src as f32;
                 }
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.srow_z = *srow_z;
-            },
+            }
         }
     }
     /// Get magic code.  This will be 4 bytes for a NIFTI-1 header and 8 bytes
     /// for a NIFTI-2 header.  There is no corresponding `set_magic()` because
     /// you should never need to set this field manually.
-    pub fn get_magic(&self) -> &[u8] {
+    pub fn magic(&self) -> &[u8] {
         match *self {
             Self::Nifti1Header(ref header) => &header.magic,
             Self::Nifti2Header(ref header) => &header.magic,
         }
     }
     /// Get 'name' or meaning of data.
-    pub fn get_intent_name(&self) -> &[u8; 16] {
+    pub fn intent_name(&self) -> &[u8; 16] {
         match *self {
             Self::Nifti1Header(ref header) => &header.intent_name,
             Self::Nifti2Header(ref header) => &header.intent_name,
@@ -791,14 +787,14 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.intent_name = intent_name;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.intent_name = intent_name;
-            },
+            }
         }
     }
     /// Get original data endianness.
-    pub fn get_endianness(&self) -> Endianness {
+    pub fn endianness(&self) -> Endianness {
         match *self {
             Self::Nifti1Header(ref header) => header.endianness,
             Self::Nifti2Header(ref header) => header.endianness,
@@ -810,10 +806,10 @@ impl NiftiHeader {
         match *self {
             Self::Nifti1Header(ref mut header) => {
                 header.endianness = endianness;
-            },
+            }
             Self::Nifti2Header(ref mut header) => {
                 header.endianness = endianness;
-            },
+            }
         }
     }
 
@@ -849,150 +845,16 @@ impl NiftiHeader {
         // 469893120 for NIfTI-2 or 1543569408 for NIfTI-2.
         match sizeof_hdr {
             // NIfTI-2 native endian
-            540 => Ok(parse_nifti2_header(input, 540)?.into_nifti()),
+            540 => Ok(parse_nifti2_header(input, 540)?.into()),
             // NIfTI-2 swap endian
-            469893120 => Ok(parse_nifti2_header(input.into_opposite(), 348)?.into_nifti()),
+            469893120 => Ok(parse_nifti2_header(input.into_opposite(), 540)?.into()),
             // NIfTI-1 native endian
-            348 => Ok(parse_nifti1_header(input, 348)?.into_nifti()),
+            348 => Ok(parse_nifti1_header(input, 348)?.into()),
             // NIfTI-1 swap endian
-            1543569408 => Ok(parse_nifti1_header(input.into_opposite(), 348)?.into_nifti()),
+            1543569408 => Ok(parse_nifti1_header(input.into_opposite(), 348)?.into()),
             // Invalid header size
             _ => Err(NiftiError::InvalidHeaderSize(sizeof_hdr)),
         }
-    }
-
-    /// Convert this header into a NIFTI-2 header.
-    /// Does nothing if the header is already NIFTI-2.
-    /// Promotes NIFTI-1 fields to larger types and removes unused fields.
-    /// Increases header size from NIFTI-1's 348 to NIFTI-2's 540 bytes.
-    /// Moves vox_offset forward by corresponding 192 bytes.
-    /// Changes NIFTI-1 magic string to NIFTI-2 magic string.
-    pub fn into_nifti2(self) -> Nifti2Header {
-        match self {
-            Self::Nifti1Header(header) => {
-                Nifti2Header {
-                    // If the original header file uses the NIFTI-1 magic string
-                    // for .hdr/.img then the new header should use the NIFTI-2
-                    // magic string for this filetype, otherwise use the magic
-                    // string for .nii.
-                    magic: if &header.magic == MAGIC_CODE_NI1 {
-                        *MAGIC_CODE_NI2
-                    } else {
-                        *MAGIC_CODE_NIP2
-                    },
-                    datatype: header.datatype,
-                    bitpix: header.bitpix,
-                    dim: header.dim.map(|x| x as u64),
-                    intent_p1: header.intent_p1 as f64,
-                    intent_p2: header.intent_p2 as f64,
-                    intent_p3: header.intent_p3 as f64,
-                    pixdim: header.pixdim.map(|x| x as f64),
-                    // Voxel offset should be equal to previous voxel offset
-                    // plus difference in header size = 540 - 348 = 192.
-                    vox_offset: header.vox_offset.round() as u64 + 192,
-                    scl_slope: header.scl_slope as f64,
-                    scl_inter: header.scl_inter as f64,
-                    cal_max: header.cal_max as f64,
-                    cal_min: header.cal_min as f64,
-                    slice_duration: header.slice_duration as f64,
-                    toffset: header.toffset as f64,
-                    slice_start: header.slice_start as u64,
-                    slice_end: header.slice_end as u64,
-                    descrip: header.descrip,
-                    aux_file: header.aux_file,
-                    qform_code: header.qform_code as i32,
-                    sform_code: header.sform_code as i32,
-                    quatern_b: header.quatern_b as f64,
-                    quatern_c: header.quatern_c as f64,
-                    quatern_d: header.quatern_d as f64,
-                    quatern_x: header.quatern_x as f64,
-                    quatern_y: header.quatern_y as f64,
-                    quatern_z: header.quatern_z as f64,
-                    srow_x: header.srow_x.map(|x| x as f64),
-                    srow_y: header.srow_y.map(|x| x as f64),
-                    srow_z: header.srow_z.map(|x| x as f64),
-                    slice_code: header.slice_code as i32,
-                    xyzt_units: header.xyzt_units as i32,
-                    intent_code: header.intent_code as i32,
-                    intent_name: header.intent_name,
-                    dim_info: header.dim_info,
-                    endianness: header.endianness,
-                    ..Default::default()
-                }
-            },
-            Self::Nifti2Header(header) => header,
-        }
-    }
-
-    /// Convert this header into a NIFTI-1 header.
-    /// Does nothing if the header is already NIFTI-1.
-    /// Shrinks the NIFTI-2 header size from 540 to NIFTI-1's 348, and moves
-    /// vox_offset back by a corresponding 192 bytes.
-    /// Attempts to downcast NIFTI-2 fields to their smaller NIFTI-1 types.
-    /// Performs saturating downcast for floating point fields.
-    /// Performs fallible downcast for integer fields, returning
-    /// [`NiftiError::FieldSize`] if the field won't fit into the smaller type.
-    /// Initializes the unused data_type, db_name, extents, session_error,
-    /// regular, glmax, and glmin fields with their default (zero) values.
-    pub fn into_nifti1(self) -> Result<Nifti1Header> {
-        Ok( match self {
-            Self::Nifti1Header(header) => header,
-            Self::Nifti2Header(header) => {
-                Nifti1Header {
-                    dim_info: header.dim_info,
-                    dim: { // attempt to map u64 to u16 that fits in an i16
-                        let mut dim: [u16; 8] = [0; 8];
-                        for (&src, dst) in header.dim.iter().zip(&mut dim) {
-                            *dst = TryInto::<i16>::try_into(src)? as u16;
-                        }
-                        dim
-                    },
-                    intent_p1: header.intent_p1 as f32,
-                    intent_p2: header.intent_p2 as f32,
-                    intent_p3: header.intent_p3 as f32,
-                    intent_code: header.intent_code.try_into()?,
-                    datatype: header.datatype,
-                    bitpix: header.bitpix,
-                    slice_start: TryInto::<i16>::try_into(header.slice_start)? as u16,
-                    pixdim: header.pixdim.map(|x| x as f32),
-                    vox_offset: TryInto::<i32>::try_into(header.vox_offset)? as f32,
-                    scl_slope: header.scl_slope as f32,
-                    scl_inter: header.scl_inter as f32,
-                    slice_end: TryInto::<i16>::try_into(header.slice_end)? as u16,
-                    slice_code: header.slice_code.try_into()?,
-                    xyzt_units: header.xyzt_units.try_into()?,
-                    cal_max: header.cal_max as f32,
-                    cal_min: header.cal_min as f32,
-                    slice_duration: header.slice_duration as f32,
-                    toffset: header.toffset as f32,
-                    descrip: header.descrip,
-                    aux_file: header.aux_file,
-                    qform_code: header.qform_code.try_into()?,
-                    sform_code: header.sform_code.try_into()?,
-                    quatern_b: header.quatern_b as f32,
-                    quatern_c: header.quatern_c as f32,
-                    quatern_d: header.quatern_d as f32,
-                    quatern_x: header.quatern_x as f32,
-                    quatern_y: header.quatern_y as f32,
-                    quatern_z: header.quatern_z as f32,
-                    srow_x: header.srow_x.map(|x| x as f32),
-                    srow_y: header.srow_y.map(|x| x as f32),
-                    srow_z: header.srow_z.map(|x| x as f32),
-                    intent_name: header.intent_name,
-                    // If the original header file uses the NIFTI-1 magic string
-                    // for .hdr/.img then the new header should use the NIFTI-2
-                    // magic string for this filetype, otherwise use the magic
-                    // string for .nii.
-                    magic: if &header.magic == MAGIC_CODE_NI2 {
-                        *MAGIC_CODE_NI1
-                    } else {
-                        *MAGIC_CODE_NIP1
-                    },
-                    endianness: header.endianness,
-                    ..Default::default()
-                }
-            },
-        } )
     }
 
     /// Fix some commonly invalid fields.
@@ -1000,7 +862,7 @@ impl NiftiHeader {
     /// Currently, only the following problems are fixed:
     /// - If `pixdim[0]` isn't equal to -1.0 or 1.0, it will be set to 1.0
     pub fn fix(&mut self) {
-        let mut pixdim = self.get_pixdim();
+        let mut pixdim = self.pixdim();
         if !self.is_pixdim_0_valid() {
             pixdim[0] = 1.;
             self.set_pixdim(&pixdim);
@@ -1016,7 +878,7 @@ impl NiftiHeader {
     /// `NiftiError::InconsistentDim` if `dim[0]` does not represent a valid
     /// dimensionality, or any of the real dimensions are zero.
     pub fn dim(&self) -> Result<Vec<u64>> {
-        Ok(validate_dim(&self.get_dim())?.to_vec())
+        Ok(validate_dim(&self.raw_dim())?.to_vec())
     }
 
     /// Retrieve and validate the number of dimensions of the volume. This is
@@ -1027,25 +889,27 @@ impl NiftiHeader {
     /// `NiftiError::` if `dim[0]` does not represent a valid dimensionality
     /// (it must be positive and not higher than 7).
     pub fn dimensionality(&self) -> Result<usize> {
-        validate_dimensionality(&self.get_dim())
+        validate_dimensionality(&self.raw_dim())
     }
 
     /// Get the data type as a validated enum.
     pub fn data_type(&self) -> Result<NiftiType> {
-        FromPrimitive::from_i16(self.get_datatype())
-            .ok_or(NiftiError::InvalidCode("datatype", self.get_datatype().into()))
+        FromPrimitive::from_i16(self.datatype()).ok_or(NiftiError::InvalidCode(
+            "datatype",
+            self.datatype().into(),
+        ))
     }
 
     /// Get the spatial units type as a validated unit enum.
     pub fn xyzt_to_space(&self) -> Result<Unit> {
-        let space_code = self.get_xyzt_units() & 0o0007;
+        let space_code = self.raw_xyzt_units() & 0o0007;
         FromPrimitive::from_i32(space_code)
             .ok_or(NiftiError::InvalidCode("xyzt units (space)", space_code))
     }
 
     /// Get the time units type as a validated unit enum.
     pub fn xyzt_to_time(&self) -> Result<Unit> {
-        let time_code = self.get_xyzt_units() & 0o0070;
+        let time_code = self.raw_xyzt_units() & 0o0070;
         FromPrimitive::from_i32(time_code)
             .ok_or(NiftiError::InvalidCode("xyzt units (time)", time_code))
     }
@@ -1057,26 +921,28 @@ impl NiftiHeader {
 
     /// Get the slice order as a validated enum.
     pub fn slice_order(&self) -> Result<SliceOrder> {
-        FromPrimitive::from_i32(self.get_slice_code())
-            .ok_or(NiftiError::InvalidCode("slice order", self.get_slice_code()))
+        FromPrimitive::from_i32(self.slice_code()).ok_or(NiftiError::InvalidCode(
+            "slice order",
+            self.slice_code(),
+        ))
     }
 
     /// Get the intent as a validated enum.
     pub fn intent(&self) -> Result<Intent> {
-        FromPrimitive::from_i32(self.get_intent_code())
-            .ok_or(NiftiError::InvalidCode("intent", self.get_intent_code()))
+        FromPrimitive::from_i32(self.intent_code())
+            .ok_or(NiftiError::InvalidCode("intent", self.intent_code()))
     }
 
     /// Get the qform coordinate mapping method as a validated enum.
     pub fn qform(&self) -> Result<XForm> {
-        FromPrimitive::from_i32(self.get_qform_code())
-            .ok_or(NiftiError::InvalidCode("qform", self.get_qform_code()))
+        FromPrimitive::from_i32(self.qform_code())
+            .ok_or(NiftiError::InvalidCode("qform", self.qform_code()))
     }
 
     /// Get the sform coordinate mapping method as a validated enum.
     pub fn sform(&self) -> Result<XForm> {
-        FromPrimitive::from_i32(self.get_sform_code())
-            .ok_or(NiftiError::InvalidCode("sform", self.get_sform_code()))
+        FromPrimitive::from_i32(self.sform_code())
+            .ok_or(NiftiError::InvalidCode("sform", self.sform_code()))
     }
 
     /// Safely set the `descrip` field using a buffer.
@@ -1114,19 +980,19 @@ impl NiftiHeader {
     /// Check whether `pixdim[0]` is either -1 or 1.
     #[inline]
     fn is_pixdim_0_valid(&self) -> bool {
-        (self.get_pixdim()[0].abs() - 1.).abs() < 1e-11
+        (self.pixdim()[0].abs() - 1.).abs() < 1e-11
     }
 }
 
 /// The NIFTI-1 header data type.
-/// 
+///
 /// All fields are public and named after the specification's header file.
 /// The type of each field was adjusted according to their use and
 /// array limitations.
-/// 
+///
 /// See also `NiftiHeader` for a high-level abstraction over NIFTI-1 and NIFTI-2
 /// headers.
-/// 
+///
 /// # Examples
 ///
 /// ```
@@ -1137,7 +1003,7 @@ impl NiftiHeader {
 /// hdr.datatype = 4;
 /// assert_eq!(hdr.cal_min, 0.);
 /// assert_eq!(hdr.cal_max, 128.);
-/// let hdr: NiftiHeader = hdr.into_nifti();
+/// let hdr: NiftiHeader = hdr.into();
 /// assert_eq!(hdr.data_type().unwrap(), NiftiType::Int16);
 /// ```
 #[derive(Debug, Clone, PartialEq)]
@@ -1242,14 +1108,14 @@ pub struct Nifti1Header {
 }
 
 /// The NIFTI-2 header data type.
-/// 
+///
 /// All fields are public and named after the specification's header file.
 /// The type of each field was adjusted according to their use and
 /// array limitations.
-/// 
+///
 /// See also `NiftiHeader` for a high-level abstraction over NIFTI-1 and NIFTI-2
 /// headers.
-/// 
+///
 /// # Examples
 ///
 /// ```
@@ -1260,7 +1126,7 @@ pub struct Nifti1Header {
 /// hdr.datatype = 4;
 /// assert_eq!(hdr.cal_min, 0.);
 /// assert_eq!(hdr.cal_max, 128.);
-/// let hdr: NiftiHeader = hdr.into_nifti();
+/// let hdr: NiftiHeader = hdr.into();
 /// assert_eq!(hdr.data_type().unwrap(), NiftiType::Int16);
 /// ```
 #[derive(Debug, Clone, PartialEq)]
@@ -1450,17 +1316,158 @@ impl Default for Nifti2Header {
     }
 }
 
-impl Nifti1Header {
+impl Into<NiftiHeader> for Nifti1Header {
     /// Place this `Nifti1Header` into a version-agnostic [`NiftiHeader`] enum.
-    pub fn into_nifti(self) -> NiftiHeader {
+    fn into(self) -> NiftiHeader {
         NiftiHeader::Nifti1Header(self)
     }
 }
 
-impl Nifti2Header {
+impl Into<NiftiHeader> for Nifti2Header {
     /// Place this `Nifti2Header` into a version-agnostic [`NiftiHeader`] enum.
-    pub fn into_nifti(self) -> NiftiHeader {
+    fn into(self) -> NiftiHeader {
         NiftiHeader::Nifti2Header(self)
+    }
+}
+
+impl TryFrom<NiftiHeader> for Nifti1Header {
+    type Error = NiftiError;
+
+    /// Convert this header into a NIFTI-1 header.
+    /// Does nothing if the header is already NIFTI-1.
+    /// Shrinks the NIFTI-2 header size from 540 to NIFTI-1's 348, and moves
+    /// vox_offset back by a corresponding 192 bytes.
+    /// Attempts to downcast NIFTI-2 fields to their smaller NIFTI-1 types.
+    /// Performs saturating downcast for floating point fields.
+    /// Performs fallible downcast for integer fields, returning
+    /// [`NiftiError::FieldSize`] if the field won't fit into the smaller type.
+    /// Initializes the unused data_type, db_name, extents, session_error,
+    /// regular, glmax, and glmin fields with their default (zero) values.
+    fn try_from(hdr: NiftiHeader) -> Result<Nifti1Header> {
+        Ok(match hdr {
+            NiftiHeader::Nifti1Header(header) => header,
+            NiftiHeader::Nifti2Header(header) => {
+                Nifti1Header {
+                    dim_info: header.dim_info,
+                    dim: {
+                        // attempt to map u64 to u16 that fits in an i16
+                        let mut dim: [u16; 8] = [0; 8];
+                        for (&src, dst) in header.dim.iter().zip(&mut dim) {
+                            *dst = TryInto::<i16>::try_into(src)? as u16;
+                        }
+                        dim
+                    },
+                    intent_p1: header.intent_p1 as f32,
+                    intent_p2: header.intent_p2 as f32,
+                    intent_p3: header.intent_p3 as f32,
+                    intent_code: header.intent_code.try_into()?,
+                    datatype: header.datatype,
+                    bitpix: header.bitpix,
+                    slice_start: TryInto::<i16>::try_into(header.slice_start)? as u16,
+                    pixdim: header.pixdim.map(|x| x as f32),
+                    vox_offset: TryInto::<i32>::try_into(header.vox_offset)? as f32,
+                    scl_slope: header.scl_slope as f32,
+                    scl_inter: header.scl_inter as f32,
+                    slice_end: TryInto::<i16>::try_into(header.slice_end)? as u16,
+                    slice_code: header.slice_code.try_into()?,
+                    xyzt_units: header.xyzt_units.try_into()?,
+                    cal_max: header.cal_max as f32,
+                    cal_min: header.cal_min as f32,
+                    slice_duration: header.slice_duration as f32,
+                    toffset: header.toffset as f32,
+                    descrip: header.descrip,
+                    aux_file: header.aux_file,
+                    qform_code: header.qform_code.try_into()?,
+                    sform_code: header.sform_code.try_into()?,
+                    quatern_b: header.quatern_b as f32,
+                    quatern_c: header.quatern_c as f32,
+                    quatern_d: header.quatern_d as f32,
+                    quatern_x: header.quatern_x as f32,
+                    quatern_y: header.quatern_y as f32,
+                    quatern_z: header.quatern_z as f32,
+                    srow_x: header.srow_x.map(|x| x as f32),
+                    srow_y: header.srow_y.map(|x| x as f32),
+                    srow_z: header.srow_z.map(|x| x as f32),
+                    intent_name: header.intent_name,
+                    // If the original header file uses the NIFTI-1 magic string
+                    // for .hdr/.img then the new header should use the NIFTI-2
+                    // magic string for this filetype, otherwise use the magic
+                    // string for .nii.
+                    magic: if &header.magic == MAGIC_CODE_NI2 {
+                        *MAGIC_CODE_NI1
+                    } else {
+                        *MAGIC_CODE_NIP1
+                    },
+                    endianness: header.endianness,
+                    ..Default::default()
+                }
+            }
+        })
+    }
+}
+
+impl From<NiftiHeader> for Nifti2Header {
+    /// Convert this header into a NIFTI-2 header.
+    /// Does nothing if the header is already NIFTI-2.
+    /// Promotes NIFTI-1 fields to larger types and removes unused fields.
+    /// Increases header size from NIFTI-1's 348 to NIFTI-2's 540 bytes.
+    /// Moves vox_offset forward by corresponding 192 bytes.
+    /// Changes NIFTI-1 magic string to NIFTI-2 magic string.
+    fn from(hdr: NiftiHeader) -> Self {
+        match hdr {
+            NiftiHeader::Nifti1Header(header) => {
+                Nifti2Header {
+                    // If the original header file uses the NIFTI-1 magic string
+                    // for .hdr/.img then the new header should use the NIFTI-2
+                    // magic string for this filetype, otherwise use the magic
+                    // string for .nii.
+                    magic: if &header.magic == MAGIC_CODE_NI1 {
+                        *MAGIC_CODE_NI2
+                    } else {
+                        *MAGIC_CODE_NIP2
+                    },
+                    datatype: header.datatype,
+                    bitpix: header.bitpix,
+                    dim: header.dim.map(|x| x as u64),
+                    intent_p1: header.intent_p1 as f64,
+                    intent_p2: header.intent_p2 as f64,
+                    intent_p3: header.intent_p3 as f64,
+                    pixdim: header.pixdim.map(|x| x as f64),
+                    // Voxel offset should be equal to previous voxel offset
+                    // plus difference in header size = 540 - 348 = 192.
+                    vox_offset: header.vox_offset.round() as u64 + 192,
+                    scl_slope: header.scl_slope as f64,
+                    scl_inter: header.scl_inter as f64,
+                    cal_max: header.cal_max as f64,
+                    cal_min: header.cal_min as f64,
+                    slice_duration: header.slice_duration as f64,
+                    toffset: header.toffset as f64,
+                    slice_start: header.slice_start as u64,
+                    slice_end: header.slice_end as u64,
+                    descrip: header.descrip,
+                    aux_file: header.aux_file,
+                    qform_code: header.qform_code as i32,
+                    sform_code: header.sform_code as i32,
+                    quatern_b: header.quatern_b as f64,
+                    quatern_c: header.quatern_c as f64,
+                    quatern_d: header.quatern_d as f64,
+                    quatern_x: header.quatern_x as f64,
+                    quatern_y: header.quatern_y as f64,
+                    quatern_z: header.quatern_z as f64,
+                    srow_x: header.srow_x.map(|x| x as f64),
+                    srow_y: header.srow_y.map(|x| x as f64),
+                    srow_z: header.srow_z.map(|x| x as f64),
+                    slice_code: header.slice_code as i32,
+                    xyzt_units: header.xyzt_units as i32,
+                    intent_code: header.intent_code as i32,
+                    intent_name: header.intent_name,
+                    dim_info: header.dim_info,
+                    endianness: header.endianness,
+                    ..Default::default()
+                }
+            }
+            NiftiHeader::Nifti2Header(header) => header,
+        }
     }
 }
 
@@ -1479,9 +1486,9 @@ impl NiftiHeader {
         T: RealField,
         f64: SubsetOf<T>,
     {
-        if self.get_sform_code() != 0 {
+        if self.sform_code() != 0 {
             self.sform_affine::<T>()
-        } else if self.get_qform_code() != 0 {
+        } else if self.qform_code() != 0 {
             self.qform_affine::<T>()
         } else {
             self.base_affine::<T>()
@@ -1494,9 +1501,9 @@ impl NiftiHeader {
         T: RealField,
         f64: SubsetOf<T>,
     {
-        let srow_x = self.get_srow_x();
-        let srow_y = self.get_srow_y();
-        let srow_z = self.get_srow_z();
+        let srow_x = self.srow_x();
+        let srow_y = self.srow_y();
+        let srow_z = self.srow_z();
         #[rustfmt::skip]
         let affine = Matrix4::new(
             srow_x[0], srow_x[1], srow_x[2], srow_x[3],
@@ -1512,7 +1519,7 @@ impl NiftiHeader {
     where
         T: RealField,
     {
-        let pixdim = self.get_pixdim();
+        let pixdim = self.pixdim();
         if pixdim[1] < 0.0 || pixdim[2] < 0.0 || pixdim[3] < 0.0 {
             panic!("All spacings (pixdim) should be positive");
         }
@@ -1522,17 +1529,13 @@ impl NiftiHeader {
 
         let quaternion = self.qform_quaternion();
         let r = quaternion_to_affine(quaternion);
-        let s = Matrix3::from_diagonal(&Vector3::new(
-            pixdim[1],
-            pixdim[2],
-            pixdim[3] * pixdim[0],
-        ));
+        let s = Matrix3::from_diagonal(&Vector3::new(pixdim[1], pixdim[2], pixdim[3] * pixdim[0]));
         let m = r * s;
         #[rustfmt::skip]
         let affine = Matrix4::new(
-            m[0], m[3], m[6], self.get_quatern_x(),
-            m[1], m[4], m[7], self.get_quatern_y(),
-            m[2], m[5], m[8], self.get_quatern_z(),
+            m[0], m[3], m[6], self.quatern_x(),
+            m[1], m[4], m[7], self.quatern_y(),
+            m[2], m[5], m[8], self.quatern_z(),
             0.0, 0.0, 0.0, 1.0,
         );
         nalgebra::convert(affine)
@@ -1545,9 +1548,9 @@ impl NiftiHeader {
     where
         T: RealField,
     {
-        let dim = self.get_dim();
+        let dim = self.raw_dim();
         let d = dim[0] as usize;
-        let affine = shape_zoom_affine(&dim[1..d + 1], &self.get_pixdim()[1..d + 1]);
+        let affine = shape_zoom_affine(&dim[1..d + 1], &self.pixdim()[1..d + 1]);
         nalgebra::convert(affine)
     }
 
@@ -1556,9 +1559,9 @@ impl NiftiHeader {
     /// Fills a value by assuming this is a unit quaternion.
     fn qform_quaternion(&self) -> Quaternion<f64> {
         let xyz = Vector3::new(
-            self.get_quatern_b(),
-            self.get_quatern_c(),
-            self.get_quatern_d(),
+            self.quatern_b(),
+            self.quatern_c(),
+            self.quatern_d(),
         );
         fill_positive(xyz)
     }
@@ -1626,7 +1629,7 @@ impl NiftiHeader {
         T: SubsetOf<f64>,
         T: ToPrimitive,
     {
-        let affine4: Matrix4<f64> = nalgebra::convert(*affine4);
+        let affine4: Matrix4<f64> = nalgebra::convert(affine4.clone());
         let (affine, translation) = affine_and_translation(&affine4);
         let aff2 = affine.component_mul(&affine);
         let spacing = (
@@ -1660,7 +1663,7 @@ impl NiftiHeader {
         let quaternion = affine_to_quaternion(&pr);
 
         self.set_qform_code(code as i32).unwrap();
-        let mut pixdim = self.get_pixdim();
+        let mut pixdim = self.pixdim();
         pixdim[0] = qfac;
         pixdim[1] = spacing.0;
         pixdim[2] = spacing.1;
@@ -1833,6 +1836,10 @@ where
     h.intent_code = input.read_i32()?;
     input.read_exact(&mut h.intent_name)?;
     h.dim_info = input.read_u8()?;
+    
+    // exhaust remaining 15 bytes
+    let mut unused_str = [0u8; 15];
+    input.read_exact(&mut unused_str)?;
 
     // All done, return header with populated fields.
     Ok(h)

@@ -467,7 +467,7 @@ impl<V> GenericNiftiObject<V> {
         V: FromSource<R>,
     {
         let header = NiftiHeader::from_reader(&mut source)?;
-        if &header.get_magic() == MAGIC_CODE_NI1 || &header.get_magic() == MAGIC_CODE_NI2 {
+        if &header.magic() == MAGIC_CODE_NI1 || &header.magic() == MAGIC_CODE_NI2 {
             // Magic code tells us reader is the .hdr file in an .hdr/.img
             // combination.  Extensions and volume are in another file/reader.
             return Err(NiftiError::NoVolumeData);
@@ -502,11 +502,16 @@ impl<V> GenericNiftiObject<V> {
         V: FromSource<R>,
     {
         // fetch extensions
-        let len: usize = header.get_vox_offset()?.try_into()?;
-        let len = if len == 0 { 0 } else { len - TryInto::<usize>::try_into(header.get_sizeof_hdr())? }; // TODO!
+        let len: usize = header.vox_offset()?.try_into()?;
+        let len = if len == 0 {
+            0
+        } else {
+            // header (348 / 540) + extender(4 bytes)
+            len - TryInto::<usize>::try_into(header.sizeof_hdr())? - 4
+        }; // TODO: duplicated code blocks!
 
         let ext = {
-            let source = ByteOrdered::runtime(&mut source, header.get_endianness());
+            let source = ByteOrdered::runtime(&mut source, header.endianness());
             ExtensionSequence::from_reader(extender, source, len)?
         };
 
@@ -526,13 +531,14 @@ impl<V> GenericNiftiObject<V> {
         V: FromSource<MaybeGzDecodedFile>,
     {
         let header = NiftiHeader::from_reader(&mut stream)?;
-        let (volume, ext) = if &header.get_magic() == MAGIC_CODE_NI1 || &header.get_magic() == MAGIC_CODE_NI2 {
+        let (volume, ext) = if &header.magic() == MAGIC_CODE_NI1
+            || &header.magic() == MAGIC_CODE_NI2
+        {
             // Magic code tells us reader is the .hdr file in an .hdr/.img
             // combination.  Extensions and volume are in another file/reader.
 
             // extender is optional
             let extender = Extender::from_reader_optional(&mut stream)?.unwrap_or_default();
-
             // look for corresponding img file
             let img_path = path.as_ref().to_path_buf();
             let mut img_path_gz = into_img_file_gz(img_path);
@@ -560,11 +566,16 @@ impl<V> GenericNiftiObject<V> {
             // extensions and volume are in the same source
 
             let extender = Extender::from_reader(&mut stream)?;
-            let len: usize = header.get_vox_offset()?.try_into()?;
-            let len = if len == 0 { 0 } else { len - TryInto::<usize>::try_into(header.get_sizeof_hdr())? }; // TODO!    
+            let len: usize = header.vox_offset()?.try_into()?;
+            let len = if len == 0 {
+                0
+            } else {
+                // header (348 / 540) + extender(4 bytes)
+                len - TryInto::<usize>::try_into(header.sizeof_hdr())? - 4
+            }; // TODO: duplicated code blocks!
 
             let ext = {
-                let stream = ByteOrdered::runtime(&mut stream, header.get_endianness());
+                let stream = ByteOrdered::runtime(&mut stream, header.endianness());
                 ExtensionSequence::from_reader(extender, stream, len)?
             };
 

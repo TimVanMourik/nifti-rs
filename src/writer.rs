@@ -12,10 +12,10 @@ use ndarray::{ArrayBase, Axis, Data, Dimension, RemoveAxis};
 use safe_transmute::{transmute_to_bytes, TriviallyTransmutable};
 
 use crate::{
-    header::{MAGIC_CODE_NI1, MAGIC_CODE_NIP1, MAGIC_CODE_NI2, MAGIC_CODE_NIP2},
+    header::{MAGIC_CODE_NI1, MAGIC_CODE_NI2, MAGIC_CODE_NIP1, MAGIC_CODE_NIP2},
     util::{adapt_bytes, is_gz_file, is_hdr_file},
     volume::shape::Dim,
-    DataElement, NiftiHeader, Nifti1Header, Nifti2Header, NiftiType, Result,
+    DataElement, Nifti1Header, Nifti2Header, NiftiHeader, NiftiType, Result,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -30,11 +30,10 @@ impl<'a> HeaderReference<'a> {
         match self {
             HeaderReference::FromHeader(h) => Ok((*h).to_owned()),
             HeaderReference::FromFile(path) => NiftiHeader::from_file(path),
-            HeaderReference::None => {
-                let mut new_header = NiftiHeader::default();
-                new_header.set_sform_code(2)?; // TODO unclear why this is needed
-                Ok(new_header)
-            }
+            HeaderReference::None => Ok(NiftiHeader::Nifti1Header(Nifti1Header {
+                sform_code: 2,
+                ..Nifti1Header::default()
+            })),
         }
     }
 }
@@ -146,18 +145,18 @@ impl<'a> WriterOptions<'a> {
         let data = data.t();
 
         let header_file = File::create(header_path)?;
-        if header.get_vox_offset()? > 0 {
+        if header.vox_offset()? > 0 {
             if let Some(compression_level) = self.compression {
                 let mut writer = ByteOrdered::runtime(
                     GzEncoder::new(header_file, compression_level),
-                    header.get_endianness(),
+                    header.endianness(),
                 );
                 write_header(writer.as_mut(), &header)?;
                 write_data::<_, A, _, _, _, _>(writer.as_mut(), data)?;
                 let _ = writer.into_inner().finish()?;
             } else {
                 let mut writer =
-                    ByteOrdered::runtime(BufWriter::new(header_file), header.get_endianness());
+                    ByteOrdered::runtime(BufWriter::new(header_file), header.endianness());
                 write_header(writer.as_mut(), &header)?;
                 write_data::<_, A, _, _, _, _>(writer, data)?;
             }
@@ -166,23 +165,23 @@ impl<'a> WriterOptions<'a> {
             if let Some(compression_level) = self.compression {
                 let mut writer = ByteOrdered::runtime(
                     GzEncoder::new(header_file, compression_level),
-                    header.get_endianness(),
+                    header.endianness(),
                 );
                 write_header(writer.as_mut(), &header)?;
                 let _ = writer.into_inner().finish()?;
 
                 let mut writer = ByteOrdered::runtime(
                     GzEncoder::new(data_file, compression_level),
-                    header.get_endianness(),
+                    header.endianness(),
                 );
                 write_data::<_, A, _, _, _, _>(writer.as_mut(), data)?;
                 let _ = writer.into_inner().finish()?;
             } else {
                 let header_writer =
-                    ByteOrdered::runtime(BufWriter::new(header_file), header.get_endianness());
+                    ByteOrdered::runtime(BufWriter::new(header_file), header.endianness());
                 write_header(header_writer, &header)?;
                 let data_writer =
-                    ByteOrdered::runtime(BufWriter::new(data_file), header.get_endianness());
+                    ByteOrdered::runtime(BufWriter::new(data_file), header.endianness());
                 write_data::<_, A, _, _, _, _>(data_writer, data)?;
             }
         }
@@ -203,18 +202,18 @@ impl<'a> WriterOptions<'a> {
         let data = data.t();
 
         let header_file = File::create(header_path)?;
-        if header.get_vox_offset()? > 0 {
+        if header.vox_offset()? > 0 {
             if let Some(compression_level) = self.compression {
                 let mut writer = ByteOrdered::runtime(
                     GzEncoder::new(header_file, compression_level),
-                    header.get_endianness(),
+                    header.endianness(),
                 );
                 write_header(writer.as_mut(), &header)?;
                 write_data::<_, u8, _, _, _, _>(writer.as_mut(), data)?;
                 let _ = writer.into_inner().finish()?;
             } else {
                 let mut writer =
-                    ByteOrdered::runtime(BufWriter::new(header_file), header.get_endianness());
+                    ByteOrdered::runtime(BufWriter::new(header_file), header.endianness());
                 write_header(writer.as_mut(), &header)?;
                 write_data::<_, u8, _, _, _, _>(writer, data)?;
             }
@@ -223,24 +222,24 @@ impl<'a> WriterOptions<'a> {
             if let Some(compression_level) = self.compression {
                 let mut writer = ByteOrdered::runtime(
                     GzEncoder::new(header_file, compression_level),
-                    header.get_endianness(),
+                    header.endianness(),
                 );
                 write_header(writer.as_mut(), &header)?;
                 let _ = writer.into_inner().finish()?;
 
                 let mut writer = ByteOrdered::runtime(
                     GzEncoder::new(data_file, compression_level),
-                    header.get_endianness(),
+                    header.endianness(),
                 );
                 write_data::<_, u8, _, _, _, _>(writer.as_mut(), data)?;
                 let _ = writer.into_inner().finish()?;
             } else {
                 let header_writer =
-                    ByteOrdered::runtime(BufWriter::new(header_file), header.get_endianness());
+                    ByteOrdered::runtime(BufWriter::new(header_file), header.endianness());
                 write_header(header_writer, &header)?;
 
                 let data_writer =
-                    ByteOrdered::runtime(BufWriter::new(data_file), header.get_endianness());
+                    ByteOrdered::runtime(BufWriter::new(data_file), header.endianness());
                 write_data::<_, u8, _, _, _, _>(data_writer, data)?;
             }
         }
@@ -276,7 +275,7 @@ impl<'a> WriterOptions<'a> {
         match header {
             NiftiHeader::Nifti1Header(ref mut header) => {
                 header.sizeof_hdr = 348;
-            },
+            }
             NiftiHeader::Nifti2Header(ref mut header) => {
                 header.sizeof_hdr = 540;
             }
@@ -293,10 +292,10 @@ impl<'a> WriterOptions<'a> {
             match header {
                 NiftiHeader::Nifti1Header(ref mut header) => {
                     header.vox_offset = 352.;
-                },
+                }
                 NiftiHeader::Nifti2Header(ref mut header) => {
                     header.vox_offset = 544;
-                },
+                }
             }
         }
 
@@ -309,7 +308,7 @@ impl<'a> WriterOptions<'a> {
                 } else {
                     header.magic = *MAGIC_CODE_NIP1;
                 }
-            },
+            }
             NiftiHeader::Nifti2Header(ref mut header) => {
                 if self.write_header_file {
                     header.magic = *MAGIC_CODE_NI2;
@@ -417,7 +416,7 @@ where
     writer.write_all(&header.magic)?;
 
     // Empty 4 bytes after the header
-    // TODO Support writing extension data.
+    // TODO(#19) Support writing extension data.
     writer.write_u32(0)?;
 
     Ok(())
@@ -473,7 +472,10 @@ where
     writer.write_i32(header.intent_code)?;
     writer.write_all(&header.intent_name)?;
     writer.write_u8(header.dim_info)?;
-
+    
+    for _ in 0..15 {
+        writer.write_u8(0)?;
+    }
     // Empty 4 bytes after the header
     // TODO Support writing extension data.
     writer.write_u32(0)?;
